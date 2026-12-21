@@ -1,0 +1,10 @@
+#!/bin/bash
+#SBATCH -p hpc-bio-bohr-excl
+#SBATCH -D /home/alumno05/lab-gpu
+#SBATCH -J kmers_gpu_alumno05
+#SBATCH -o slurm-kmers-%j.out
+#SBATCH -e slurm-kmers-%j.err
+module load anaconda/2025.06 2>/dev/null || true
+export LD_LIBRARY_PATH=/nas/hdd-0/modules/anaconda3-2025/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib:$LD_LIBRARY_PATH
+cd /home/alumno05/lab-gpu
+ipython -c "import time, numpy as np, cupy as cp, torch; assert torch.cuda.is_available(); [print(f'N={N} L={L} k={k} cp_nocopy={time.perf_counter()-t0:.4f}s') for N,L in [(300,1000),(3000,1000),(300,10000)] for k in (4,6) for g in [cp.random.randint(0,4,(N,L),dtype=cp.uint8)] for t0 in [time.perf_counter()] for _ in [cp.unique(g[:,:L-k+1],axis=1).shape[1]]]"
