@@ -1,0 +1,78 @@
+#!/bin/bash
+#SBATCH -p hpc-bio-bohr-excl
+#SBATCH -D /home/alumno05/lab-gpu
+#SBATCH -J hamming_gpu_alumno05
+#SBATCH -o slurm-%j.out
+#SBATCH -e slurm-%j.err
+
+module load anaconda/2025.06 2>/dev/null || true
+export LD_LIBRARY_PATH=/nas/hdd-0/modules/anaconda3-2025/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib:$LD_LIBRARY_PATH
+
+N=${1:-1000}
+LENGTH=${2:-10000}
+
+mkdir -p /home/alumno05/lab-gpu
+cd /home/alumno05/lab-gpu
+echo "Ejecutando Hamming GPU con N=$N LENGTH=$LENGTH en $(hostname)"
+N="$N" LENGTH="$LENGTH" ipython -c "
+import os, time, numpy as np, cupy as cp, torch
+
+N = int(os.environ.get('N', '1000'))
+L = int(os.environ.get('LENGTH', '10000'))
+print(f'Parametros: N={N}, LENGTH={L}')
+
+rng = np.random.default_rng(42)
+seqs_cpu = rng.integers(0, 4, size=(N, L), dtype=np.uint8)
+
+# Baseline CPU vectorizado (referencia rapida; el bucle triple original de hamming_numpy es N=300,L=1000)
+t0 = time.perf_counter()
+dist_cpu = np.empty((N, N), dtype=np.int32)
+for i in range(N):
+    dist_cpu[i] = (seqs_cpu[i:i+1] != seqs_cpu).sum(axis=1)
+print(f'CPU (NumPy filas): {time.perf_counter()-t0:.4f} s | sum={dist_cpu.sum()}')
+
+# CuPy CON copia
+cp.cuda.Stream.null.synchronize()
+t0 = time.perf_counter()
+g = cp.asarray(seqs_cpu)
+dg = cp.empty((N, N), dtype=cp.int32)
+for i in range(N):
+    dg[i] = (g[i:i+1] != g).sum(axis=1)
+out_cp = cp.asnumpy(dg)
+cp.cuda.Stream.null.synchronize()
+print(f'CuPy CON copia:    {time.perf_counter()-t0:.4f} s | sum={out_cp.sum()}')
+
+# CuPy SIN copia
+g_only = cp.random.randint(0, 4, size=(N, L), dtype=cp.uint8)
+cp.cuda.Stream.null.synchronize()
+t0 = time.perf_counter()
+dg2 = cp.empty((N, N), dtype=cp.int32)
+for i in range(N):
+    dg2[i] = (g_only[i:i+1] != g_only).sum(axis=1)
+cp.cuda.Stream.null.synchronize()
+print(f'CuPy SIN copia:    {time.perf_counter()-t0:.4f} s | sum={dg2.sum().item()}')
+
+# PyTorch CON copia
+assert torch.cuda.is_available(), 'No CUDA'
+dev = torch.device('cuda')
+t_cpu = torch.from_numpy(seqs_cpu)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+tg = t_cpu.to(dev)
+dtg = torch.empty((N, N), dtype=torch.int32, device=dev)
+for i in range(N):
+    dtg[i] = (tg[i:i+1] != tg).sum(dim=1).to(torch.int32)
+out_t = dtg.cpu()
+torch.cuda.synchronize()
+print(f'PyTorch CON copia: {time.perf_counter()-t0:.4f} s | sum={int(out_t.sum().item())}')
+
+# PyTorch SIN copia
+tg_only = torch.randint(0, 4, (N, L), dtype=torch.uint8, device=dev)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+dtg2 = torch.empty((N, N), dtype=torch.int32, device=dev)
+for i in range(N):
+    dtg2[i] = (tg_only[i:i+1] != tg_only).sum(dim=1).to(torch.int32)
+torch.cuda.synchronize()
+print(f'PyTorch SIN copia: {time.perf_counter()-t0:.4f} s | sum={int(dtg2.sum().item())}')
+"
